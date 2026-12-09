@@ -1349,6 +1349,31 @@ function MigrationView({
             </button>
           )}
 
+          {activeJobId && (
+            <button
+              type="button"
+              className="outline-button"
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Clear this validation job from this browser so a new validation can be started? Validation only reads Oracle, so nothing in Oracle is changed. The job record stays in the database."
+                  )
+                ) {
+                  return;
+                }
+                setActiveJobId("");
+                setTaskCheckpoints([]);
+                setMessage({
+                  type: "info",
+                  text: "The previous validation job reference was cleared. You can run Validate & Preview again.",
+                });
+              }}
+              disabled={busy || Boolean(activeMonitorRef.current)}
+            >
+              Clear Stuck Validation
+            </button>
+          )}
+
           {downloadUrl && (
             <button
               type="button"

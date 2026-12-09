@@ -57,6 +57,25 @@ function summarizeDiagnosticReports(reports) {
   if (businessUnitMissing) {
     details.push("Dependent Business Unit assignments failed because the Business Unit was not created.");
   }
+  // Real Oracle row/object errors (added so the actual cause is shown, not only the revision note).
+  if (!details.length) {
+    const failedCounts = Array.from(text.matchAll(/(\d+)\s+rows of them failed/gi), (match) => Number(match[1]));
+    const failedRows = failedCounts.length ? Math.max(...failedCounts) : 0;
+    const valueSetKey = text.match(/ValueSetCodeLOV[^\[]*key oracle\.jbo\.Key\[([^\]]*)\]/i)?.[1]?.trim();
+    const fndMessage = text.match(/(FND-\d+[\s\S]*?)(?=\s*\[\d+\]:|\s+at\s+oracle\.|$)/i)?.[1]?.trim();
+    const rawRowMessage = text.replace(/\\t/g, " ").replace(/\\\//g, "/").match(/Message Text:\s*(.*?)(?:Row Identifier:|Row Key|$)/i)?.[1] || "";
+    const rowMessage = rawRowMessage
+      .replace(/The data row[^]*?\.(?:csv|zip)(?: file)?\.\s*/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (valueSetKey) {
+      details.push(`The value set used by flexfield segment [${valueSetKey}] does not exist in the destination; create or migrate that value set first.`);
+    }
+    if (fndMessage) details.push(fndMessage.slice(0, 500));
+    if (!valueSetKey && !fndMessage && rowMessage) {
+      details.push(`${failedRows ? `${failedRows} row(s) failed. ` : ""}${rowMessage.slice(0, 500)}`);
+    }
+  }
   const revision = text.match(/generated using setup data from environment\s+([^\s]+)\s+with\s+([^\s]+)\s+revision/i);
   const targetRevision = text.match(/Environment:\s*([^\s]+)\s+Revision:\s*([^\s]+)/i);
   if (revision && targetRevision && revision[2] !== targetRevision[2]) {

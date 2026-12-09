@@ -18,4 +18,9 @@ function error(msg) {
   console.error(`[ERROR] ${redact(msg)}`);
 }
 
-module.exports = { error, info, redact };
+// Added: migrationJobWorker.js calls logger.warn(); without this it threw a TypeError.
+function warn(msg) {
+  console.warn(`[WARN] ${redact(msg)}`);
+}
+
+module.exports = { error, info, redact, warn };

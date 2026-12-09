@@ -18,6 +18,7 @@ const logger = require("./logger");
 
 const POLL_INTERVAL_MS = 3000;
 const HEARTBEAT_INTERVAL_MS = 20000;
+const HEARTBEAT_GRACE_MS = 45000; // < 60 s lease in migrationJobService.js
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -64,9 +65,17 @@ function createJobCallbacks(job, workerId, state) {
         );
       }
 
+      // Validation only READS Oracle (setup exports). A task completed in a
+      // previous attempt is re-read from its saved Oracle process ID below,
+      // so no new export is submitted. Only when no process ID was saved
+      // (non-export tasks such as REST reads) is the read simply repeated.
+      // Previously this threw MIGRATION_RECOVERY_REQUIRED and left the job stuck.
       if (existing && existing.status === "COMPLETED") {
-        throw recoveryError(
-          `Task "${task.name || taskCode}" was already completed in a previous attempt. Automatic replay has been stopped to avoid duplicating its Oracle export.`
+        logger.warn(
+          `Migration job ${jobId}: task "${task.name || taskCode}" completed in a previous attempt; ` +
+          (existing.oracleProcessId
+            ? `re-reading Oracle process ${existing.oracleProcessId} instead of submitting a new export.`
+            : "repeating its read-only extraction.")
         );
       }
 
@@ -237,10 +246,9 @@ async function processMigrationJob(job, workerId) {
     ),
 
     totalItems,
-    completedItems: existingCheckpoints.filter(
-      (item) =>
-        item.status === "COMPLETED" || item.status === "FAILED"
-    ).length,
+    // Every task is processed again on a retry (completed ones are re-read
+    // from their saved process ID), so progress restarts from zero.
+    completedItems: 0,
 
     progress: {
       phase: "starting",
@@ -254,6 +262,10 @@ async function processMigrationJob(job, workerId) {
   };
 
   let heartbeatBusy = false;
+  // A single transient MongoDB/network error must not abandon the job.
+  // The lease stays valid for 60 s; give up only when no renewal has
+  // succeeded for HEARTBEAT_GRACE_MS (safely inside that lease).
+  let lastRenewedAt = Date.now();
 
   const heartbeat = setInterval(async () => {
     if (heartbeatBusy || state.leaseLost) return;
@@ -279,13 +291,21 @@ async function processMigrationJob(job, workerId) {
       if (!renewed) {
         state.leaseLost = true;
         logger.error(`Migration job ${jobId}: worker lease was lost.`);
+      } else {
+        lastRenewedAt = Date.now();
       }
     } catch (error) {
-      state.leaseLost = true;
+      if (Date.now() - lastRenewedAt >= HEARTBEAT_GRACE_MS) {
+        state.leaseLost = true;
 
-      logger.error(
-        `Migration job ${jobId}: heartbeat failed; stopping worker for safety: ${error.message}`
-      );
+        logger.error(
+          `Migration job ${jobId}: heartbeat failed; stopping worker for safety: ${error.message}`
+        );
+      } else {
+        logger.warn(
+          `Migration job ${jobId}: heartbeat failed, will retry while the lease is still valid: ${error.message}`
+        );
+      }
     } finally {
       heartbeatBusy = false;
     }
@@ -504,3 +524,5 @@ function startMigrationJobWorker() {
 }
 
 module.exports = { startMigrationJobWorker };
+// Exposed for tests only.
+module.exports._test = { createJobCallbacks, processMigrationJob };
