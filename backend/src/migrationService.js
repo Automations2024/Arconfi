@@ -367,7 +367,21 @@ async function buildImportCapabilities(tasks, source, destinationClient) {
   return capabilities;
 }
 
-async function buildOperations(comparison, importCapabilities = new Map()) {
+// Oracle setup task list order of the selected tasks (code or name -> position).
+// Used so prerequisites run first, e.g. "Manage Carriers Lookups" before
+// "Manage Carriers" (alphabetical order ran Carriers first).
+function buildTaskOrder(tasks = []) {
+  const order = new Map();
+  tasks.forEach((task, index) => {
+    for (const id of [task?.code, task?.name]) {
+      const key = String(id || "").trim().toUpperCase();
+      if (key && !order.has(key)) order.set(key, index);
+    }
+  });
+  return order;
+}
+
+async function buildOperations(comparison, importCapabilities = new Map(), taskOrder = new Map()) {
   const operations = [];
   const blockingErrors = [];
   const blockedItems = new Set();
@@ -404,6 +418,10 @@ async function buildOperations(comparison, importCapabilities = new Map()) {
       target: result.target,
       changes: result.changes || [],
       dependencyOrder: registry.migration?.dependencyOrder || 100,
+      taskOrder:
+        taskOrder.get(String(result.configurationItem || "").trim().toUpperCase()) ??
+        taskOrder.get(String(result.configurationName || "").trim().toUpperCase()) ??
+        Number.MAX_SAFE_INTEGER,
       reason:
         desired === "SKIP_DESTINATION_ONLY"
           ? "Destination-only record; deletes are disabled by default."
@@ -464,6 +482,7 @@ async function buildOperations(comparison, importCapabilities = new Map()) {
   operations.sort(
     (left, right) =>
       left.dependencyOrder - right.dependencyOrder ||
+      (left.taskOrder ?? Number.MAX_SAFE_INTEGER) - (right.taskOrder ?? Number.MAX_SAFE_INTEGER) ||
       String(left.configurationName).localeCompare(
         String(right.configurationName)
       ) ||
@@ -917,7 +936,8 @@ async function createMigrationPlan({
 
     planned = await buildOperations(
       comparison,
-      importCapabilities
+      importCapabilities,
+      buildTaskOrder(tasks)
     );
   }
 
@@ -1327,6 +1347,8 @@ async function executeMigrationPlan({
 }
 
 module.exports = {
+  buildOperations,
+  buildTaskOrder,
   createMigrationPlan,
   duplicateKeyBlockingErrors,
   executeMigrationPlan,
